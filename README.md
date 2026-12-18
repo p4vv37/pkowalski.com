@@ -17,6 +17,8 @@ Open the URL printed in the terminal, usually `http://127.0.0.1:4321`.
 
 ## Write a post
 
+Before drafting a post or designing its illustrations, follow the [article style and demo guidelines](AGENTS.md).
+
 ```bash
 npm run new:post -- "Article title"
 ```

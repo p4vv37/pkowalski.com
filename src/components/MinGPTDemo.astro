@@ -1,15 +1,18 @@
 ---
 interface Props { mode: 'pages' | 'heads' | 'prefix' }
 const { mode } = Astro.props;
-const titles = { pages: '01 / Page allocation', heads: '03 / KV storage', prefix: '02 / Prefix lookup' };
+const demos = {
+  pages: { title: 'Page allocation', rows: ['Allocated memory', 'Unused slots'] },
+  heads: { title: 'KV storage', rows: ['Cache per request', 'Requests in 288 MiB'] },
+  prefix: { title: 'Prefix lookup', rows: ['Tokens reused', 'Tokens recomputed'] },
+};
 ---
-<form data-lab={mode} aria-label={titles[mode]} hidden>
-  <div class="top"><b>{titles[mode]}</b><button type="reset">Reset ↺</button></div>
+<form data-lab={mode} aria-label={demos[mode].title} hidden>
   {mode === 'pages' && <>
-    <label>Cached tokens <span class="count"></span><input type="range" name="tokens" min="1" max="2048" value="256"/></label>
-    <div class="switches">{[128,256,257,1024,2048].map(n => <button type="button" data-size={n}>{n}</button>)}</div>
-    <div class="pool">{Array.from({ length: 16 },(_,i) => <span>{i+1}</span>)}</div>
-    <small><em>Allocated</em> · 128 slots per page · Static cache: 36 MiB</small>
+    <label>Cached tokens <strong class="count"></strong><input type="range" name="tokens" min="1" max="2048" value="256"/></label>
+    <div class="presets">{[128,256,257,1024,2048].map(n => <button type="button" data-size={n}>{n}</button>)}</div>
+    <div class="grid pool" aria-hidden="true">{Array.from({ length: 16 },(_,i) => <span>{i+1}</span>)}</div>
+    <div class="legend"><span class="allocated">Allocated</span><span>Free</span><span>Static cache: 36 MiB</span></div>
   </>}
   {mode === 'heads' && <>
     <div class="switches">
@@ -20,22 +23,28 @@ const titles = { pages: '01 / Page allocation', heads: '03 / KV storage', prefix
     </div>
     <div class="grid queries">{Array.from({length:6},(_,i) => <span>Q{i}</span>)}</div>
     <div class="grid groups">{Array.from({length:6},(_,i) => <span>KV{i}</span>)}</div>
-    <small>2 tensors × 6 layers × 2,048 slots × 64 channels per KV head</small>
+    <small>Per KV head: 2 tensors × 6 layers × 2,048 slots × 64 channels × <span class="bytes"></span> bytes</small>
   </>}
   {mode === 'prefix' && <>
-    <small>First prompt · two full pages and a tail</small>
+    First prompt
     <div class="tokens">{[...'ABCDE'].map(c => <span>{c}</span>)}</div>
-    <small>Next prompt · select a character to change it</small>
-    <div class="tokens">{[...'ABCDF'].map((c,i) => <button type="button" data-letter={c} aria-label={`Replace ${c} at position ${i+1} with X`} aria-pressed="false">{c}</button>)}</div>
-    <small><em>Green = reuse</em> · Amber = recompute</small>
+    Next prompt <small>— select a character to change it, then select it again to restore it.</small>
+    <div class="tokens">{[...'ABCDF'].map(c => <button type="button" data-letter={c}>{c}</button>)}</div>
+    <div class="legend"><span class="allocated">Reused</span><span class="miss">Recomputed</span></div>
   </>}
-  <output aria-live="polite"></output>
+  <output aria-live="polite" aria-atomic="true">
+    {demos[mode].rows.map(label => <span class="row"><span>{label}</span><span class="math"><span></span> = <strong></strong></span></span>)}
+  </output>
 </form>
 
 <script>
   for (const lab of document.querySelectorAll<HTMLFormElement>('form[data-lab]')) {
-    const result = lab.querySelector('output')!;
-    const letters = Array.from(lab.querySelectorAll('button[data-letter]'));
+    const rows = lab.querySelectorAll('.math');
+    function equation(index: number, expression: string, value: string | number) {
+      rows[index].querySelector('span')!.textContent = expression;
+      rows[index].querySelector('strong')!.textContent = String(value);
+    }
+    const letters = Array.from(lab.querySelectorAll<HTMLButtonElement>('button[data-letter]'));
     function update() {
       const data = new FormData(lab);
       if (lab.dataset.lab === 'pages') {
@@ -43,21 +52,32 @@ const titles = { pages: '01 / Page allocation', heads: '03 / KV storage', prefix
         const pages = Math.ceil(tokens / 128);
         lab.querySelector('.count')!.textContent = String(tokens);
         lab.querySelectorAll('.pool span').forEach((page,i) => page.classList.toggle('hit',i < pages));
-        result.textContent = `${pages} ${pages === 1 ? 'page' : 'pages'} · ${2.25*pages} MiB · ${128*pages-tokens} unused slots`;
+        equation(0, `${pages} × 2.25 MiB`, `${2.25 * pages} MiB`);
+        equation(1, `${pages} × 128 − ${tokens}`, 128 * pages - tokens);
       } else if (lab.dataset.lab === 'heads') {
         const heads = Number(data.get('heads'));
-        const mib = 2 * 6 * 2048 * 64 * heads * Number(data.get('bytes')) / 2**20;
+        const bytes = Number(data.get('bytes'));
+        const perHead = 2 * 6 * 2048 * 64 * bytes / 2**20;
+        const mib = heads * perHead;
+        lab.querySelector('.bytes')!.textContent = String(bytes);
         lab.querySelectorAll<HTMLElement>('.groups span').forEach((group,i) => {
           group.hidden = i >= heads;
           group.style.gridColumn = `span ${6 / heads}`;
         });
-        result.textContent = `${mib} MiB per request · ${288/mib} requests in 288 MiB`;
-      } else if (lab.dataset.lab === 'prefix') {
+        equation(0, `${heads} × ${perHead} MiB`, `${mib} MiB`);
+        equation(1, `288 ÷ ${mib}`, 288 / mib);
+      } else {
+        // The last character (F or X) always differs from E.
         const mismatch = letters.findIndex((button,i) => button.textContent !== 'ABCDE'[i]);
-        // F always differs from E, so the final token must be processed.
-        const reused = 2 * Math.floor(mismatch / 2);
-        letters.forEach((button,i) => button.classList.toggle('hit',i < reused));
-        result.textContent = `${reused} tokens reused · ${5-reused} to process`;
+        const pages = Math.floor(mismatch / 2);
+        const reused = 2 * pages;
+        letters.forEach((button,i) => {
+          button.classList.toggle('hit',i < reused);
+          const next = button.textContent === 'X' ? button.dataset.letter : 'X';
+          button.setAttribute('aria-label',`${button.textContent}, position ${i+1}, ${i < reused ? 'reused' : 'recomputed'}. Change to ${next}`);
+        });
+        equation(0, `${pages} × 2`, reused);
+        equation(1, `${letters.length} − ${reused}`, letters.length - reused);
       }
     }
     lab.querySelectorAll<HTMLButtonElement>('[data-size]').forEach(button => button.addEventListener('click', () => {
@@ -65,54 +85,51 @@ const titles = { pages: '01 / Page allocation', heads: '03 / KV storage', prefix
       update();
     }));
     letters.forEach(button => button.addEventListener('click', () => {
-      const changed = button.textContent !== 'X';
-      button.textContent = changed ? 'X' : button.getAttribute('data-letter');
-      button.setAttribute('aria-pressed',String(changed));
+      button.textContent = button.textContent === 'X' ? button.dataset.letter! : 'X';
       update();
     }));
     lab.addEventListener('input',update);
-    lab.addEventListener('reset',() => {
-      letters.forEach(button => {
-        button.textContent = button.getAttribute('data-letter');
-        button.setAttribute('aria-pressed','false');
-      });
-      // Native controls regain their default values after the reset event.
-      setTimeout(update, 0);
-    });
     update();
     lab.hidden = false;
   }
 </script>
 
 <style>
-  form { --gold:#ffc383; margin:2rem 0; padding:clamp(14px,4vw,28px); border:1px solid var(--line); background:var(--panel); border-radius:16px; font: .9rem/1.5 var(--mono); }
-  .top,.switches,.switches div,.tokens { display:flex; align-items:center; }
-  .top,.switches { justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
-  b { color:var(--accent); text-transform:uppercase; letter-spacing:.08em; font-size:.8rem; }
-  button,.switches span { color:var(--text); background:var(--bg); font:inherit; border:1px solid var(--line); cursor:pointer; padding:9px 12px; border-radius:7px; }
+  form { margin:2rem 0; padding:1.5rem 0; border-block:1px solid var(--line); font:1rem/1.5 var(--font); }
+  .grid,.tokens,.math,.count,.presets { font-family:var(--mono); }
+  .presets,.switches,.switches div,.legend,.tokens { display:flex; align-items:center; gap:6px; }
+  .presets,.switches { flex-wrap:wrap; margin-bottom:18px; }
+  .switches { justify-content:space-between; gap:12px; }
+  button,.switches span { color:var(--text); background:transparent; font:inherit; border:1px solid var(--line); cursor:pointer; padding:8px 12px; border-radius:3px; }
+  .presets button { padding-inline:0; flex:1; }
   button:hover,.switches span:hover { border-color:var(--accent); }
-  .top button { background:none; color:var(--muted); font-size:.8rem; }
-  .switches div { gap:4px; }
   .switches input { position:absolute; opacity:0; width:1px; }
   .switches span { display:block; }
   input:focus-visible + span,button:focus-visible { outline:2px solid white; outline-offset:2px; }
   input:checked + span { background:var(--accent); color:var(--bg); }
-  .count { float:right; color:var(--accent); }
-  .pool { display:grid; grid-template-columns:repeat(8,1fr); gap:5px; }
-  .pool span { text-align:center; padding:10px 0; border:1px solid var(--line); border-radius:5px; }
-  .pool .hit { border-color:#58764a; }
-  .grid { display:grid; grid-template-columns:repeat(6,1fr); gap:5px; text-align:center; }
-  .queries span { padding:8px 0 16px; background:linear-gradient(var(--muted),var(--muted)) center bottom/1px 14px no-repeat; }
-  .groups span,.hit { color:var(--accent); background:#253522; border:1px solid #58764a; }
-  .groups span { padding:12px 0; border-radius:6px; }
-  small { display:block; color:var(--muted); margin-top:16px; font: .86rem/1.6 var(--font); }
-  output { display:block; color:var(--accent); border-top:1px solid var(--line); margin-top:18px; padding-top:16px; font-size:clamp(.88rem,2vw,1.08rem); }
-  .tokens { gap:4px; margin-top:8px; }
-  .tokens>* { width:16%; text-align:center; padding:11px 0; border-radius:6px; }
-  .tokens span { background:var(--bg); }
-  .tokens>:nth-child(even) { margin-right:4%; }
-  .tokens button:not(.hit) { background:#372a1e; color:var(--gold); border-color:#916b44; }
-  .tokens [aria-pressed=true] { text-decoration:underline; text-underline-offset:4px; }
-  em { font-style:normal; color:var(--accent); }
+  .count { float:right; }
   input[type=range] { width:100%; margin:0; height:32px; accent-color:var(--accent); cursor:pointer; }
+  .grid { display:grid; grid-template-columns:repeat(6,1fr); gap:5px; text-align:center; }
+  .pool { grid-template-columns:repeat(8,1fr); }
+  .pool span,.groups span { padding:9px 0; border-radius:3px; }
+  .queries span { padding:0 0 16px; background:linear-gradient(var(--muted),var(--muted)) center bottom/1px 14px no-repeat; }
+  small,.legend { color:var(--muted); font-size:.91rem; }
+  .groups + small { display:block; margin-top:12px; }
+  .legend { flex-wrap:wrap; gap:6px 20px; margin-top:12px; }
+  .legend span:last-child:nth-child(3) { margin-left:auto; }
+  .legend span:nth-child(-n+2)::before { content:''; display:inline-block; width:.8em; height:.8em; margin-right:.45em; }
+  .pool span,.legend span::before,.tokens span { border:1px solid var(--line); background:var(--panel); }
+  .groups span,.pool .hit,.tokens .hit,.legend .allocated::before { color:var(--accent); background:#253522; border:1px solid #58764a; }
+  .tokens button:not(.hit),.legend .miss::before { background:#372a1e; color:#ffc383; border-color:#916b44; border-style:dashed; }
+  .tokens { margin:8px 0 14px; }
+  .tokens>* { flex:1; text-align:center; padding:10px 0; border-radius:3px; }
+  .tokens>:nth-child(even) { margin-right:4%; }
+  .tokens button:hover { outline:1px solid currentColor; }
+  output { display:grid; gap:4px; margin-top:18px; }
+  .row { display:grid; grid-template-columns:11rem 1fr; }
+  .math { white-space:nowrap; }
+  @media(max-width:500px) {
+    .row { grid-template-columns:1fr; }
+    output { gap:10px; }
+  }
 </style>
