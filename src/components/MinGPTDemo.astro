@@ -1,7 +1,7 @@
 ---
-interface Props { mode: 'pages' | 'heads' | 'prefix' | 'rope' }
+interface Props { mode: 'pages' | 'heads' | 'prefix' }
 const { mode } = Astro.props;
-const titles = { pages: '01 / Page allocation', heads: '04 / KV storage', prefix: '02 / Prefix lookup', rope: '03 / Rotary positions' };
+const titles = { pages: '01 / Page allocation', heads: '03 / KV storage', prefix: '02 / Prefix lookup' };
 ---
 <form data-lab={mode} aria-label={titles[mode]} hidden>
   <div class="top"><b>{titles[mode]}</b><button type="reset">Reset ↺</button></div>
@@ -29,20 +29,6 @@ const titles = { pages: '01 / Page allocation', heads: '04 / KV storage', prefix
     <div class="tokens">{[...'ABCDF'].map((c,i) => <button type="button" data-letter={c} aria-label={`Replace ${c} at position ${i+1} with X`} aria-pressed="false">{c}</button>)}</div>
     <small><em>Green = reuse</em> · Amber = recompute</small>
   </>}
-  {mode === 'rope' && <div class="rope">
-    <svg viewBox="-110 -110 220 220" aria-hidden="true">
-      <circle r="88"/><path d="M-98 0H98 M0 -98V98"/>
-      {Array.from({length:18},(_,i) => <path transform={`rotate(${i*20})`} d="M82 0H88"/>)}
-      <path class="arc"/>
-      <g class="query"><path d="M0 0H88 M78 -5L88 0 78 5"/></g>
-      <g class="key"><path d="M0 0H72"/><circle cx="72" r="4"/></g>
-    </svg>
-    <div>
-      <div class="legend"><em>↗ Query</em> · ● Key</div>
-      <label>Move both <span></span><input type="range" name="offset" min="0" max="17" value="2"/></label>
-      <label>Position gap <span></span><input type="range" name="gap" min="0" max="9" value="3"/></label>
-    </div>
-  </div>}
   <output aria-live="polite"></output>
 </form>
 
@@ -72,18 +58,6 @@ const titles = { pages: '01 / Page allocation', heads: '04 / KV storage', prefix
         const reused = 2 * Math.floor(mismatch / 2);
         letters.forEach((button,i) => button.classList.toggle('hit',i < reused));
         result.textContent = `${reused} tokens reused · ${5-reused} to process`;
-      } else {
-        const k = Number(data.get('offset'));
-        const gap = Number(data.get('gap'));
-        const angle = gap * 20;
-        const radians = angle * Math.PI / 180;
-        lab.querySelector('.key')!.setAttribute('transform',`rotate(${-20*k})`);
-        lab.querySelector('.query')!.setAttribute('transform',`rotate(${-20*(k+gap)})`);
-        const arc = lab.querySelector('.arc')!;
-        arc.setAttribute('transform',`rotate(${-20*k})`);
-        arc.setAttribute('d',`M40 0 A40 40 0 0 0 ${40*Math.cos(radians)} ${-40*Math.sin(radians)}`);
-        lab.querySelectorAll('label span').forEach((s,i) => s.textContent = i ? String(gap) : `+${k}`);
-        result.textContent = `Q${k+gap} · K${k} · dot product = cos(${angle}°) = ${Math.cos(radians).toFixed(3)}`;
       }
     }
     lab.querySelectorAll<HTMLButtonElement>('[data-size]').forEach(button => button.addEventListener('click', () => {
@@ -139,16 +113,6 @@ const titles = { pages: '01 / Page allocation', heads: '04 / KV storage', prefix
   .tokens>:nth-child(even) { margin-right:4%; }
   .tokens button:not(.hit) { background:#372a1e; color:var(--gold); border-color:#916b44; }
   .tokens [aria-pressed=true] { text-decoration:underline; text-underline-offset:4px; }
-  .rope { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:20px; }
-  svg { width:100%; max-width:245px; margin:auto; fill:none; stroke:#586458; }
-  .query,.key { stroke:var(--accent); stroke-width:3; stroke-linejoin:round; }
-  .key { stroke:var(--gold); stroke-dasharray:4 3; }
-  .key circle { fill:var(--gold); }
-  .arc { stroke:white; stroke-width:2; }
-  .legend { color:var(--gold); }
   em { font-style:normal; color:var(--accent); }
-  .rope label { display:block; margin-top:16px; }
-  .rope span { float:right; }
   input[type=range] { width:100%; margin:0; height:32px; accent-color:var(--accent); cursor:pointer; }
-  @media(max-width:550px) { .rope { grid-template-columns:1fr; gap:0; } svg { max-width:190px; } }
 </style>

@@ -3,7 +3,7 @@ title: "minGPT beyond the basics: one technique at a time"
 slug: "mingpt-beyond-the-basics"
 date: "2026-12-18"
 description: "Simple implementations of transformer training and inference techniques in Andrej Karpathy’s minGPT, with benchmarks and interactive examples."
-image: "/images/mingpt-cover.jpg"
+image: "/images/mingpt-rope-cover.png"
 lang: "en"
 tags: ["LLM", "PyTorch", "Triton"]
 draft: false
@@ -103,13 +103,15 @@ The [benchmark](https://github.com/p4vv37/minGPT-beyond-the-basics#32-sequential
 
 [View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/6f20b244d21698c0a474f4ff7fdd49653c7e0d2a...ea24cbc71dc312b41430b0ee296c0b5b372b1893)
 
-The original minGPT adds a learned position embedding to each token embedding. With RoPE, we instead rotate pairs of coordinates in the query and key vectors by an angle that depends on the token’s position. Each key is rotated once, before it is stored in the cache. The values remain unchanged.
+The original minGPT adds a learned position embedding to each token embedding. With RoPE, we use the position of each token to rotate pairs of coordinates in its query and key vectors.
 
-The example below shows one pair of coordinates from the query and the corresponding pair from the key. Try moving both tokens together, then change the distance between them.
+What happens if we shift both tokens by three positions? In the example below, the key moves from position 1 to 4 and the query from 3 to 6. We keep the original query and key vectors the same and change only their positions.
 
-<MinGPTDemo mode="rope" />
+![The purple key and green query both rotate by a quarter turn. The angle between them stays at 60° before and after the shift.](/images/mingpt-rope.png)
 
-When we move both tokens by the same number of positions, both vectors rotate by the same angle. The angle between them stays the same, so their dot product does too. This is how RoPE lets attention take into account the relative positions of the tokens, regardless of where in the sequence the pair appears.
+**The dot product stays the same.** In the plane shown above, both vectors rotate by the same amount, preserving the angle between them and their lengths. Other coordinate pairs rotate at different rates, but the same reasoning applies to each pair. The contribution of RoPE to the attention score therefore depends on the **relative position** of the two tokens.
+
+Each key is rotated once, before it is stored in the KV cache. The values remain unchanged.
 
 On Tiny Shakespeare, validation loss dropped below 1.60 after 775 training steps with RoPE, compared with 1,925 steps with learned position embeddings. The model with RoPE also started to overfit earlier.
 
