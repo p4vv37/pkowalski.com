@@ -1,0 +1,154 @@
+---
+interface Props { mode: 'pages' | 'heads' | 'prefix' | 'rope' }
+const { mode } = Astro.props;
+const titles = { pages: '01 / Page allocation', heads: '04 / KV storage', prefix: '02 / Prefix lookup', rope: '03 / Rotary positions' };
+---
+<form data-lab={mode} aria-label={titles[mode]} hidden>
+  <div class="top"><b>{titles[mode]}</b><button type="reset">Reset ↺</button></div>
+  {mode === 'pages' && <>
+    <label>Cached tokens <span class="count"></span><input type="range" name="tokens" min="1" max="2048" value="256"/></label>
+    <div class="switches">{[128,256,257,1024,2048].map(n => <button type="button" data-size={n}>{n}</button>)}</div>
+    <div class="pool">{Array.from({ length: 16 },(_,i) => <span>{i+1}</span>)}</div>
+    <small><em>Allocated</em> · 128 slots per page · Static cache: 36 MiB</small>
+  </>}
+  {mode === 'heads' && <>
+    <div class="switches">
+      {[[['MHA',6],['GQA',2],['MQA',1]], [['FP32',4],['BF16',2]]].map((options, i) =>
+        <div role="group" aria-label={i ? 'Precision' : 'Attention layout'}>
+          {options.map(([label,value],j) => <label><input type="radio" name={i ? 'bytes' : 'heads'} value={value} checked={!j}/><span>{label}</span></label>)}
+        </div>)}
+    </div>
+    <div class="grid queries">{Array.from({length:6},(_,i) => <span>Q{i}</span>)}</div>
+    <div class="grid groups">{Array.from({length:6},(_,i) => <span>KV{i}</span>)}</div>
+    <small>2 tensors × 6 layers × 2,048 slots × 64 channels per KV head</small>
+  </>}
+  {mode === 'prefix' && <>
+    <small>First prompt · two full pages and a tail</small>
+    <div class="tokens">{[...'ABCDE'].map(c => <span>{c}</span>)}</div>
+    <small>Next prompt · select a character to change it</small>
+    <div class="tokens">{[...'ABCDF'].map((c,i) => <button type="button" data-letter={c} aria-label={`Replace ${c} at position ${i+1} with X`} aria-pressed="false">{c}</button>)}</div>
+    <small><em>Green = reuse</em> · Amber = recompute</small>
+  </>}
+  {mode === 'rope' && <div class="rope">
+    <svg viewBox="-110 -110 220 220" aria-hidden="true">
+      <circle r="88"/><path d="M-98 0H98 M0 -98V98"/>
+      {Array.from({length:18},(_,i) => <path transform={`rotate(${i*20})`} d="M82 0H88"/>)}
+      <path class="arc"/>
+      <g class="query"><path d="M0 0H88 M78 -5L88 0 78 5"/></g>
+      <g class="key"><path d="M0 0H72"/><circle cx="72" r="4"/></g>
+    </svg>
+    <div>
+      <div class="legend"><em>↗ Query</em> · ● Key</div>
+      <label>Move both <span></span><input type="range" name="offset" min="0" max="17" value="2"/></label>
+      <label>Position gap <span></span><input type="range" name="gap" min="0" max="9" value="3"/></label>
+    </div>
+  </div>}
+  <output aria-live="polite"></output>
+</form>
+
+<script>
+  for (const lab of document.querySelectorAll<HTMLFormElement>('form[data-lab]')) {
+    const result = lab.querySelector('output')!;
+    const letters = Array.from(lab.querySelectorAll('button[data-letter]'));
+    function update() {
+      const data = new FormData(lab);
+      if (lab.dataset.lab === 'pages') {
+        const tokens = Number(data.get('tokens'));
+        const pages = Math.ceil(tokens / 128);
+        lab.querySelector('.count')!.textContent = String(tokens);
+        lab.querySelectorAll('.pool span').forEach((page,i) => page.classList.toggle('hit',i < pages));
+        result.textContent = `${pages} ${pages === 1 ? 'page' : 'pages'} · ${2.25*pages} MiB · ${128*pages-tokens} unused slots`;
+      } else if (lab.dataset.lab === 'heads') {
+        const heads = Number(data.get('heads'));
+        const mib = 2 * 6 * 2048 * 64 * heads * Number(data.get('bytes')) / 2**20;
+        lab.querySelectorAll<HTMLElement>('.groups span').forEach((group,i) => {
+          group.hidden = i >= heads;
+          group.style.gridColumn = `span ${6 / heads}`;
+        });
+        result.textContent = `${mib} MiB per request · ${288/mib} requests in 288 MiB`;
+      } else if (lab.dataset.lab === 'prefix') {
+        const mismatch = letters.findIndex((button,i) => button.textContent !== 'ABCDE'[i]);
+        // F always differs from E, so the final token must be processed.
+        const reused = 2 * Math.floor(mismatch / 2);
+        letters.forEach((button,i) => button.classList.toggle('hit',i < reused));
+        result.textContent = `${reused} tokens reused · ${5-reused} to process`;
+      } else {
+        const k = Number(data.get('offset'));
+        const gap = Number(data.get('gap'));
+        const angle = gap * 20;
+        const radians = angle * Math.PI / 180;
+        lab.querySelector('.key')!.setAttribute('transform',`rotate(${-20*k})`);
+        lab.querySelector('.query')!.setAttribute('transform',`rotate(${-20*(k+gap)})`);
+        const arc = lab.querySelector('.arc')!;
+        arc.setAttribute('transform',`rotate(${-20*k})`);
+        arc.setAttribute('d',`M40 0 A40 40 0 0 0 ${40*Math.cos(radians)} ${-40*Math.sin(radians)}`);
+        lab.querySelectorAll('label span').forEach((s,i) => s.textContent = i ? String(gap) : `+${k}`);
+        result.textContent = `Q${k+gap} · K${k} · dot product = cos(${angle}°) = ${Math.cos(radians).toFixed(3)}`;
+      }
+    }
+    lab.querySelectorAll<HTMLButtonElement>('[data-size]').forEach(button => button.addEventListener('click', () => {
+      lab.querySelector<HTMLInputElement>('[name=tokens]')!.value = button.dataset.size!;
+      update();
+    }));
+    letters.forEach(button => button.addEventListener('click', () => {
+      const changed = button.textContent !== 'X';
+      button.textContent = changed ? 'X' : button.getAttribute('data-letter');
+      button.setAttribute('aria-pressed',String(changed));
+      update();
+    }));
+    lab.addEventListener('input',update);
+    lab.addEventListener('reset',() => {
+      letters.forEach(button => {
+        button.textContent = button.getAttribute('data-letter');
+        button.setAttribute('aria-pressed','false');
+      });
+      // Native controls regain their default values after the reset event.
+      setTimeout(update, 0);
+    });
+    update();
+    lab.hidden = false;
+  }
+</script>
+
+<style>
+  form { --gold:#ffc383; margin:2rem 0; padding:clamp(14px,4vw,28px); border:1px solid var(--line); background:var(--panel); border-radius:16px; font: .9rem/1.5 var(--mono); }
+  .top,.switches,.switches div,.tokens { display:flex; align-items:center; }
+  .top,.switches { justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
+  b { color:var(--accent); text-transform:uppercase; letter-spacing:.08em; font-size:.8rem; }
+  button,.switches span { color:var(--text); background:var(--bg); font:inherit; border:1px solid var(--line); cursor:pointer; padding:9px 12px; border-radius:7px; }
+  button:hover,.switches span:hover { border-color:var(--accent); }
+  .top button { background:none; color:var(--muted); font-size:.8rem; }
+  .switches div { gap:4px; }
+  .switches input { position:absolute; opacity:0; width:1px; }
+  .switches span { display:block; }
+  input:focus-visible + span,button:focus-visible { outline:2px solid white; outline-offset:2px; }
+  input:checked + span { background:var(--accent); color:var(--bg); }
+  .count { float:right; color:var(--accent); }
+  .pool { display:grid; grid-template-columns:repeat(8,1fr); gap:5px; }
+  .pool span { text-align:center; padding:10px 0; border:1px solid var(--line); border-radius:5px; }
+  .pool .hit { border-color:#58764a; }
+  .grid { display:grid; grid-template-columns:repeat(6,1fr); gap:5px; text-align:center; }
+  .queries span { padding:8px 0 16px; background:linear-gradient(var(--muted),var(--muted)) center bottom/1px 14px no-repeat; }
+  .groups span,.hit { color:var(--accent); background:#253522; border:1px solid #58764a; }
+  .groups span { padding:12px 0; border-radius:6px; }
+  small { display:block; color:var(--muted); margin-top:16px; font: .86rem/1.6 var(--font); }
+  output { display:block; color:var(--accent); border-top:1px solid var(--line); margin-top:18px; padding-top:16px; font-size:clamp(.88rem,2vw,1.08rem); }
+  .tokens { gap:4px; margin-top:8px; }
+  .tokens>* { width:16%; text-align:center; padding:11px 0; border-radius:6px; }
+  .tokens span { background:var(--bg); }
+  .tokens>:nth-child(even) { margin-right:4%; }
+  .tokens button:not(.hit) { background:#372a1e; color:var(--gold); border-color:#916b44; }
+  .tokens [aria-pressed=true] { text-decoration:underline; text-underline-offset:4px; }
+  .rope { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:20px; }
+  svg { width:100%; max-width:245px; margin:auto; fill:none; stroke:#586458; }
+  .query,.key { stroke:var(--accent); stroke-width:3; stroke-linejoin:round; }
+  .key { stroke:var(--gold); stroke-dasharray:4 3; }
+  .key circle { fill:var(--gold); }
+  .arc { stroke:white; stroke-width:2; }
+  .legend { color:var(--gold); }
+  em { font-style:normal; color:var(--accent); }
+  .rope label { display:block; margin-top:16px; }
+  .rope span { float:right; }
+  input[type=range] { width:100%; margin:0; height:32px; accent-color:var(--accent); cursor:pointer; }
+  @media(max-width:550px) { .rope { grid-template-columns:1fr; gap:0; } svg { max-width:190px; } }
+</style>

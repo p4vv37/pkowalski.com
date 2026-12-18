@@ -1,0 +1,139 @@
+---
+title: "minGPT beyond the basics: one technique at a time"
+slug: "mingpt-beyond-the-basics"
+date: "2026-12-18"
+description: "Simple implementations of transformer training and inference techniques in Andrej Karpathy’s minGPT, with benchmarks and interactive examples."
+lang: "en"
+tags: ["LLM", "PyTorch", "Triton"]
+draft: false
+---
+
+import MinGPTDemo from '../../components/MinGPTDemo.astro'
+
+I wanted to better understand some of the basic techniques used to train and run transformer models. To do that, I decided to take [Andrej Karpathy’s minGPT](https://github.com/karpathy/minGPT) and implement them one at a time.
+
+I tried to keep each implementation as simple as possible. In some cases, this made the model considerably slower. For example, the first version of PagedAttention uses a loop in Python to process the pages one by one. Reading the Python loop first made it easier for me to understand the Triton implementation.
+
+The [README in my repository](https://github.com/p4vv37/minGPT-beyond-the-basics#learning-timeline) describes each step in more detail. Below is a short summary with a few interactive examples. Each section starts with a link to the diff on GitHub, so you can see exactly what changed without having to go through the whole model each time.
+
+## 00: Establish training and generation benchmarks
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/63a5b4991565e867bd4ad8f8407e3056d1e9916f...b33be9e7af0b39ddf4421826e1d2a508238cf158) · [Baseline benchmark](https://github.com/p4vv37/minGPT-beyond-the-basics#step-00---baseline)
+
+As in the original minGPT example, the model is trained on Tiny Shakespeare, with one token per character. To compare generation speed, I used the first 1,536 characters of the validation set as a prompt and generated another 512 characters. All measurements were taken on an RTX 4090.
+
+## 01: Add dynamic KV caching for autoregressive generation
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/b33be9e7af0b39ddf4421826e1d2a508238cf158...af19a7c36da679e15e1a89635de26ff214eefd8f)
+
+Suppose we provide `ROM` as the input and the model predicts `E`. To generate the next character, the original implementation processes `ROME`. Because of the causal mask, none of the first three characters can attend to `E`. The keys and values computed for `ROM` are therefore the same as in the previous step.
+
+We can store them in a **KV cache** while processing the prompt (**prefill**). In the next step (**decode**), only `E` needs to go through the model. Its query is still compared with all four keys, and the resulting attention weights determine how much each of the four values contributes to the output.
+
+In this test, generation speed increased from **128 to 1,170 tokens/s**. The time to the first token was practically the same, as both versions had to process the entire prompt.
+
+## 02a: Compute attention with tiled online softmax
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/af19a7c36da679e15e1a89635de26ff214eefd8f...cd78e59885260125cba9d672e544fbb4ec73b41c)
+
+For a prompt of 1,536 characters, the original implementation creates a 1,536 × 1,536 matrix of attention scores for each head. We can reduce memory usage by processing this matrix in smaller blocks. The difficulty is that softmax needs all the scores in a row to calculate the weight of even a single token.
+
+With **online softmax**, we accumulate the weighted sum of values and the sum of the unnormalized weights separately. We divide one by the other only after processing the last block. For numerical stability, we also keep track of the highest score seen so far. If a subsequent block contains a higher score, both sums have to be rescaled by the same factor.
+
+[Derivation and PyTorch implementation](https://github.com/p4vv37/minGPT-beyond-the-basics#step-02a---tiled-attention-with-online-softmax)
+
+## 02b: Use PyTorch SDPA for training and prefill
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/cd78e59885260125cba9d672e544fbb4ec73b41c...82544d5a1ff958389b63cf1fb5f208a6d18c7784)
+
+The next version uses PyTorch’s built-in [scaled dot product attention (SDPA)](https://github.com/p4vv37/minGPT-beyond-the-basics#step-02b---pytorch-sdpa) for training and prefill. During generation, we only have one new query per step, so the score matrix has just one row. For this part, the model still computes attention directly.
+
+## 03: Preallocate KV cache and update it in place
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/82544d5a1ff958389b63cf1fb5f208a6d18c7784...c88d59768289a35d61727dd52a2d2ed4d2c2c437)
+
+The dynamic cache grows by concatenating the previous keys and values with the new ones. This means copying the contents of the cache every time we generate a token. With a [static KV cache](https://github.com/p4vv37/minGPT-beyond-the-basics#step-03---static-kv-cache), we allocate memory once and write the new keys and values at the appropriate position. In this model, each request reserves space for 2,048 tokens, regardless of how many we actually use.
+
+## 04a: Store KV cache in fixed-size pages
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/c88d59768289a35d61727dd52a2d2ed4d2c2c437...31c9994b9f1498bb0737913b793cda43870af85f)
+
+In the [paged version](https://github.com/p4vv37/minGPT-beyond-the-basics#step-04a---paged-kv-cache), each page holds the keys and values for 128 tokens. For 256 tokens we need two pages. Increasing the number of tokens to 257 allocates a third page, leaving 127 free slots.
+
+<MinGPTDemo mode="pages" />
+
+## 04b: Benchmark multiple requests under a fixed KV memory budget
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/31c9994b9f1498bb0737913b793cda43870af85f...5dc0d9b65efad3c7a22f42c7bce93a9576912978)
+
+For a single request using the entire context, both versions need 36 MiB. The difference becomes more apparent when we process several requests of different lengths. For example, four requests with 1,024, 512, 256 and 256 cached tokens take up **36 MiB in total** with the paged cache, compared with **144 MiB** with the static one.
+
+[Batch benchmark](https://github.com/p4vv37/minGPT-beyond-the-basics#step-04b---batch-benchmark)
+
+## 05a: Compute attention directly over KV pages in PyTorch
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/5dc0d9b65efad3c7a22f42c7bce93a9576912978...ac7e78873ad6ed7631b5cc86c7784fde0a5aef73)
+
+Pages belonging to the same request do not have to be adjacent in GPU memory. A **page table** lists them in token order. The implementation from step 04a uses this table to copy the contents of the pages into contiguous tensors before computing attention.
+
+With [PagedAttention](https://github.com/p4vv37/minGPT-beyond-the-basics#step-05a---pagedattention-in-pytorch), we can skip this copy. Each page corresponds to one block in the online softmax implementation from step 02a.
+
+## 05b: Fuse KV cache writes and paged attention in Triton (kernel fusion)
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/ac7e78873ad6ed7631b5cc86c7784fde0a5aef73...46a033a74131ba6cee9a715e652be701a89b73ab)
+
+The [Triton implementation](https://github.com/p4vv37/minGPT-beyond-the-basics#step-05b---pagedattention-in-triton-example-of-kernel-fusion) combines writing the new key and value to the cache, calculating the attention scores and accumulating the weighted sum of values in a single GPU kernel. In the single-request benchmark, generation speed increased from **166 tokens/s** for the PyTorch loop to **1,274 tokens/s** for the Triton version.
+
+## 06: Reuse cached KV pages across requests with shared prefixes
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/46a033a74131ba6cee9a715e652be701a89b73ab...6f20b244d21698c0a474f4ff7fdd49653c7e0d2a)
+
+If we ask several questions about the same document, a large part of each prompt is identical. We can reuse complete pages from the previous request as long as all the tokens up to the end of a given page match.
+
+In the example below, each page holds only two characters. Try changing `A` in the second prompt, then restoring it and changing `D` instead.
+
+<MinGPTDemo mode="prefix" />
+
+Changing `A` also prevents us from reusing the page containing `C D`. The characters on that page are the same, but the context used to calculate their keys and values has changed. For this reason, the [page lookup](https://github.com/p4vv37/minGPT-beyond-the-basics/blob/6f20b244d21698c0a474f4ff7fdd49653c7e0d2a/mingpt/cache.py#L147) takes into account both the tokens on the current page and the ID of the previous page.
+
+The [benchmark](https://github.com/p4vv37/minGPT-beyond-the-basics#32-sequential-requests-with-a-shared-prefix) consists of 32 consecutive requests with a common prefix of 1,536 characters and a different ending of 128 characters each. For requests 2–32, the time to the first token decreased from **3.72 to 2.27 ms**. Generating the remaining characters still took most of the time, so the total time for all 32 requests decreased only slightly, from 3.368 to 3.337 seconds.
+
+## 07 - RoPE (Rotary Position Embeddings)
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/6f20b244d21698c0a474f4ff7fdd49653c7e0d2a...ea24cbc71dc312b41430b0ee296c0b5b372b1893)
+
+The original minGPT adds a learned position embedding to each token embedding. With RoPE, we instead rotate pairs of coordinates in the query and key vectors by an angle that depends on the token’s position. Each key is rotated once, before it is stored in the cache. The values remain unchanged.
+
+The example below shows one pair of coordinates from the query and the corresponding pair from the key. Try moving both tokens together, then change the distance between them.
+
+<MinGPTDemo mode="rope" />
+
+When we move both tokens by the same number of positions, both vectors rotate by the same angle. The angle between them stays the same, so their dot product does too. This is how RoPE lets attention take into account the relative positions of the tokens, regardless of where in the sequence the pair appears.
+
+On Tiny Shakespeare, validation loss dropped below 1.60 after 775 training steps with RoPE, compared with 1,925 steps with learned position embeddings. The model with RoPE also started to overfit earlier.
+
+[RoPE implementation](https://github.com/p4vv37/minGPT-beyond-the-basics#step-07---rotary-position-embeddings) · [Training results](https://github.com/p4vv37/minGPT-beyond-the-basics#training)
+
+## 08: Share KV heads with Multi-Query and Grouped-Query Attention
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/ea24cbc71dc312b41430b0ee296c0b5b372b1893...8d339d1dffd7614e858f2fb640ccd90fbad25495)
+
+For this comparison, all three models use learned position embeddings and six query heads. With multi-head attention (MHA), each query head has its own set of keys and values. With grouped-query attention (GQA), three query heads share one set, and with multi-query attention (MQA), all six share the same set. Each query head still calculates its own attention weights.
+
+<MinGPTDemo mode="heads" />
+
+With FP32 selected, switching from MHA to MQA reduces the size of the KV cache from 36 to 6 MiB per request. With 288 MiB available for the static cache, we can therefore fit **48 requests instead of 8**. For a single request, the difference in generation speed was much smaller: 1,282 vs. 1,323 tokens/s.
+
+[Comparison of MHA, GQA and MQA](https://github.com/p4vv37/minGPT-beyond-the-basics#step-08---mqa-and-gqa)
+
+## 09: Introduce BF16 mixed-precision training and inference
+
+[View code changes](https://github.com/p4vv37/minGPT-beyond-the-basics/compare/8d339d1dffd7614e858f2fb640ccd90fbad25495...ec8231b0c7f7ee466160367a993cf7ba0fa17a95)
+
+During training, matrix multiplications use BF16, while the model weights and optimizer state remain in FP32. During generation, both the weights and the KV cache use BF16. Each cached value now takes up two bytes instead of four.
+
+You can switch between FP32 and BF16 in the calculator above for all three variants. The [measurements](https://github.com/p4vv37/minGPT-beyond-the-basics#step-09---bf16) are for GQA only. With the same model weights converted to BF16, the KV cache took up half as much memory and the first token arrived almost three times as fast.
+
+[Run the benchmark](https://github.com/p4vv37/minGPT-beyond-the-basics#run-the-benchmark) · [Full generation results](https://github.com/p4vv37/minGPT-beyond-the-basics#greedy-generation)
+
+Writing these implementations helped me understand how the individual mechanisms work and how they fit together. I hope that going through the code and the examples will help someone else in much the same way.
