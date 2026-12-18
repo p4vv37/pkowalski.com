@@ -56,7 +56,7 @@ const chartData = JSON.stringify({ labels, measurements, lang });
       });
       var layout = {
         paper_bgcolor: '#f8fafc', plot_bgcolor: '#f8fafc',
-        font: { family: 'Segoe UI, Arial, sans-serif', color: '#0f172a' },
+        font: { family: 'Ubuntu, Arial, sans-serif', color: '#0f172a' },
         separators: d.lang === 'pl' ? ', ' : '.,',
         xaxis: {
           title: { text: labels.x }, type: 'linear', range: [0, 6600],
@@ -111,10 +111,9 @@ const chartData = JSON.stringify({ labels, measurements, lang });
     border: 1px solid var(--line);
     border-bottom: 0;
     border-radius: 8px 8px 0 0;
-    font-family: 'Segoe UI', Arial, sans-serif;
     line-height: 1.4;
   }
-  .input-length-chart-title { font-size: 17px; font-weight: 600; }
+  .input-length-chart-title { font-size: 17px; font-weight: 500; }
   .input-length-chart-subtitle { font-size: 13px; color: #475569; }
   .interactive-chart .interactive-chart-plot { border-top: 0; border-radius: 0 0 8px 8px; }
 </style>
